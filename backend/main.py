@@ -10,6 +10,12 @@ from config.database import init_db
 from config.settings import settings
 from routers import auth, users, resumes, projects, credits, admin
 
+# PHASE 3: OnlyOffice Integration (NEW - safe to disable)
+from routers import onlyoffice
+
+# PHASE 4: Conversational Chatbot (NEW - safe to disable)
+from routers import chat
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -48,6 +54,12 @@ app.include_router(resumes.router)
 app.include_router(projects.router)
 app.include_router(credits.router)
 app.include_router(admin.router)
+
+# PHASE 3: OnlyOffice Integration (NEW - can be disabled by commenting out)
+app.include_router(onlyoffice.router)
+
+# PHASE 4: Conversational Chatbot (NEW - can be disabled by commenting out)
+app.include_router(chat.router)
 
 
 @app.get("/")

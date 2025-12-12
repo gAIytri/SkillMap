@@ -1,9 +1,11 @@
-from typing import List
+from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from pydantic import BaseModel
 from fastapi.responses import FileResponse, StreamingResponse, Response
 from sqlalchemy.orm import Session
 import asyncio
 import json
+import re
 import tempfile
 import os
 import logging
@@ -16,8 +18,12 @@ from middleware.auth_middleware import get_current_user, get_current_verified_us
 from models.user import User
 from models.project import Project
 from models.base_resume import BaseResume
-from services.docx_generation_service import generate_resume_from_json, get_default_section_order
+from services.project_service import ProjectService
+from services.version_service import VersionService
+from services.pdf_service import PDFService
+from services.docx import generate_resume_from_json, get_default_section_order
 from services.resume_agent_service import tailor_resume_with_agent, edit_resume_with_instructions
+from services.conversational_agent_service import ConversationalAgentService
 from services.docx_to_pdf_service import convert_docx_to_pdf
 from services.pdf_cache_service import (
     calculate_resume_hash,
@@ -38,10 +44,8 @@ async def get_all_projects(
     db: Session = Depends(get_db)
 ):
     """Get all projects for current user"""
-    projects = db.query(Project).filter(
-        Project.user_id == current_user.id
-    ).order_by(Project.updated_at.desc()).all()
-
+    project_service = ProjectService(db)
+    projects = await project_service.list_projects(current_user.id)
     return projects
 
 
@@ -52,49 +56,9 @@ async def create_project(
     db: Session = Depends(get_db)
 ):
     """Create a new project"""
-    # Get user's base resume
-    base_resume = db.query(BaseResume).filter(
-        BaseResume.user_id == current_user.id
-    ).first()
-
-    if not base_resume:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Base resume not found. Please upload a base resume first."
-        )
-
-    # Check for duplicate project names (prevent accidental duplicate clicks)
-    # Only check recent projects created in the last 5 seconds
-    from datetime import timedelta
-    five_seconds_ago = datetime.now(timezone.utc) - timedelta(seconds=5)
-
-    recent_duplicate = db.query(Project).filter(
-        Project.user_id == current_user.id,
-        Project.project_name == project_data.project_name,
-        Project.created_at >= five_seconds_ago
-    ).first()
-
-    if recent_duplicate:
-        # Return the existing project instead of creating a duplicate
-        return recent_duplicate
-
-    # Create new project - Copy base_resume content
-    new_project = Project(
-        user_id=current_user.id,
-        project_name=project_data.project_name,
-        job_description=project_data.job_description,
-        base_resume_id=base_resume.id,
-        # Copy DOCX + JSON data from base_resume
-        original_docx=base_resume.original_docx,
-        resume_json=base_resume.resume_json,
-        doc_metadata=base_resume.doc_metadata,
-        original_filename=base_resume.original_filename
-    )
-
-    db.add(new_project)
-    db.commit()
-    db.refresh(new_project)
-    return new_project
+    project_service = ProjectService(db)
+    project = await project_service.create_project(current_user.id, project_data)
+    return project
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
@@ -104,17 +68,8 @@ async def get_project(
     db: Session = Depends(get_db)
 ):
     """Get a specific project"""
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
-
+    project_service = ProjectService(db)
+    project = await project_service.get_project(project_id, current_user.id)
     return project
 
 
@@ -126,32 +81,8 @@ async def update_project(
     db: Session = Depends(get_db)
 ):
     """Update a project"""
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
-
-    # Update fields
-    if project_update.project_name is not None:
-        project.project_name = project_update.project_name
-
-    if project_update.job_description is not None:
-        project.job_description = project_update.job_description
-
-    if project_update.resume_json is not None:
-        project.resume_json = project_update.resume_json
-        # Mark JSON column as modified for SQLAlchemy to detect the change
-        from sqlalchemy.orm.attributes import flag_modified
-        flag_modified(project, 'resume_json')
-
-    db.commit()
-    db.refresh(project)
+    project_service = ProjectService(db)
+    project = await project_service.update_project(project_id, current_user.id, project_update)
     return project
 
 
@@ -162,19 +93,8 @@ async def delete_project(
     db: Session = Depends(get_db)
 ):
     """Delete a project"""
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
-
-    db.delete(project)
-    db.commit()
+    project_service = ProjectService(db)
+    await project_service.delete_project(project_id, current_user.id)
     return None
 
 
@@ -185,22 +105,10 @@ async def download_project_pdf(
     db: Session = Depends(get_db)
 ):
     """
-    Download PDF preview for a project
-
-    NOW WITH SMART CACHING:
-    - Returns cached PDF if resume_json hasn't changed (instant!)
-    - Generates new PDF if data changed or cache missing
+    Download PDF preview for a project with smart caching
     """
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    project_service = ProjectService(db)
+    project = await project_service.get_project(project_id, current_user.id)
 
     if not project.original_docx or not project.resume_json:
         raise HTTPException(
@@ -209,60 +117,21 @@ async def download_project_pdf(
         )
 
     try:
-        # Try to serve from cache first
-        cached_pdf = get_cached_pdf(project)
-
-        if cached_pdf:
-            # Cache hit! Return immediately (0.1s)
-            logger.info(f"✓ Serving cached PDF for project {project_id}")
-            return Response(
-                content=cached_pdf,
-                media_type="application/pdf",
-                headers={
-                    "Content-Disposition": f'inline; filename="{project.project_name.replace(" ", "_")}_preview.pdf"',
-                    "Cache-Control": "no-cache, no-store, must-revalidate",
-                    "Pragma": "no-cache",
-                    "Expires": "0",
-                    "X-PDF-Cached": "true"  # Debug header
-                }
-            )
-
-        # Cache miss - generate new PDF (5s)
-        logger.info(f"Cache miss for project {project_id} - generating new PDF")
-
-        # Get section order (priority: resume_json > user preference > default)
-        section_order = None
-        if project.resume_json and 'section_order' in project.resume_json:
-            section_order = project.resume_json['section_order']
-        elif current_user.section_order:
-            section_order = current_user.section_order
-        else:
-            section_order = get_default_section_order()
-
-        # Generate resume from JSON
-        recreated_docx_bytes = generate_resume_from_json(
-            resume_json=project.resume_json,
-            base_resume_docx=project.original_docx,
-            section_order=section_order
-        )
-
-        # Convert DOCX to PDF
-        file_bytes, media_type = convert_docx_to_pdf(recreated_docx_bytes)
+        # Generate PDF using PDFService (with caching)
+        pdf_bytes, media_type = await PDFService.get_or_generate_pdf(project)
 
         # Determine file extension
         is_pdf = media_type == "application/pdf"
         file_ext = "pdf" if is_pdf else "docx"
 
-        # Return with no-cache headers
         return Response(
-            content=file_bytes,
+            content=pdf_bytes,
             media_type=media_type,
             headers={
                 "Content-Disposition": f'inline; filename="{project.project_name.replace(" ", "_")}_preview.{file_ext}"',
                 "Cache-Control": "no-cache, no-store, must-revalidate",
                 "Pragma": "no-cache",
-                "Expires": "0",
-                "X-PDF-Cached": "false"  # Debug header
+                "Expires": "0"
             }
         )
 
@@ -281,56 +150,23 @@ async def download_project_docx(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """Generate and download DOCX for a project (recreated from JSON)"""
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
+    """Generate and download DOCX for a project"""
+    project_service = ProjectService(db)
+    project = await project_service.get_project(project_id, current_user.id)
 
-    if not project:
+    if not project.original_docx or not project.resume_json:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
-
-    if not project.original_docx:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Original DOCX not found for this project"
-        )
-
-    if not project.resume_json:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Resume JSON not found for this project"
+            detail="Resume data not found for this project"
         )
 
     try:
-        # Generate DOCX programmatically with section order priority
-        logger.info(f"Generating DOCX for project {project_id}...")
-
-        # Get section order (priority: resume_json > user preference > default)
-        section_order = None
-        if project.resume_json and 'section_order' in project.resume_json:
-            section_order = project.resume_json['section_order']
-            logger.info(f"Using project-specific section order: {section_order}")
-        elif current_user.section_order:
-            section_order = current_user.section_order
-            logger.info(f"Using user preference section order")
-        else:
-            section_order = get_default_section_order()
-            logger.info(f"Using default section order")
-
-        # Generate resume from JSON using original DOCX as style reference
-        recreated_docx_bytes = generate_resume_from_json(
-            resume_json=project.resume_json,
-            base_resume_docx=project.original_docx,
-            section_order=section_order
-        )
+        # Generate DOCX using PDFService
+        docx_bytes = await PDFService.generate_resume_docx_async(project)
 
         # Save to temporary file for download
         with tempfile.NamedTemporaryFile(delete=False, suffix='.docx') as tmp:
-            tmp.write(recreated_docx_bytes)
+            tmp.write(docx_bytes)
             tmp_path = tmp.name
 
         # Schedule cleanup of temp file after response is sent
@@ -345,7 +181,7 @@ async def download_project_docx(
         )
 
     except Exception as e:
-        logger.error(f"Failed to recreate DOCX for project {project_id}: {e}")
+        logger.error(f"Failed to generate DOCX for project {project_id}: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to generate DOCX: {str(e)}"
@@ -440,7 +276,6 @@ async def tailor_project_resume_with_agent(
                         logger.info(f"Generating PDF immediately from tailored JSON for project {project_id}")
 
                         # Step 1: Generate DOCX from tailored JSON
-                        from services.docx_generation_service import generate_resume_from_json
                         docx_bytes = generate_resume_from_json(
                             resume_json=tailored_json_for_pdf,
                             base_resume_docx=project.original_docx,
@@ -497,74 +332,20 @@ async def tailor_project_resume_with_agent(
                     ).first()
 
                     if project_to_update:
-                        # NEW VERSION SYSTEM: Save versions with permanent version numbers
-                        from datetime import datetime
-                        from sqlalchemy.orm.attributes import flag_modified
-
-                        # Initialize version_history and current_versions if they don't exist
-                        if project_to_update.version_history is None:
-                            project_to_update.version_history = {}
-
-                        if project_to_update.current_versions is None:
-                            project_to_update.current_versions = {}
-
-                        # Ensure all required section keys exist (even if version_history/current_versions were not None)
-                        # This prevents KeyError when accessing version_history[section]
-                        sections_to_track = ["professional_summary", "experience", "projects", "skills"]
-                        for section in sections_to_track:
-                            if section not in project_to_update.version_history:
-                                project_to_update.version_history[section] = {}
-                            if section not in project_to_update.current_versions:
-                                project_to_update.current_versions[section] = 0
-
-                        # Get current resume data
-                        current_resume_json = project_to_update.resume_json
+                        # Save versions using VersionService for changed sections
                         new_resume_json = final_result["tailored_json"]
 
-                        # For each section, save current version and create new version ONLY if section changed
-
-                        for section in sections_to_track:
-                            # Log warning if LLM didn't return a required section
-                            if section not in new_resume_json:
-                                logger.warning(f"⚠ LLM did not return '{section}' in tailored JSON - skipping version tracking for this section")
-
-                            if section in current_resume_json and section in new_resume_json:
-                                # Check if section actually changed by comparing old and new data
-                                section_changed = current_resume_json[section] != new_resume_json[section]
-
-                                if section_changed:
-                                    # Section changed - create new version
-                                    logger.info(f"Section '{section}' changed - creating new version")
-
-                                    # Get the current version number for this section
-                                    current_version_num = project_to_update.current_versions.get(section, 0)
-
-                                    # Only save if version doesn't already exist in history
-                                    # (prevents overwriting during first tailoring after migration)
-                                    if str(current_version_num) not in project_to_update.version_history[section]:
-                                        project_to_update.version_history[section][str(current_version_num)] = current_resume_json[section]
-
-                                    # Increment version number for new tailored data
-                                    new_version_num = current_version_num + 1
-
-                                    # Save the NEW tailored data to version_history
-                                    project_to_update.version_history[section][str(new_version_num)] = new_resume_json[section]
-
-                                    # Update current_versions to point to new version
-                                    project_to_update.current_versions[section] = new_version_num
-                                else:
-                                    # Section unchanged - keep same version number, but ensure current data is in history
-                                    logger.info(f"Section '{section}' unchanged - keeping version {project_to_update.current_versions.get(section, 0)}")
-
-                                    current_version_num = project_to_update.current_versions.get(section, 0)
-
-                                    # Ensure current version exists in history (for first-time or migration cases)
-                                    if str(current_version_num) not in project_to_update.version_history[section]:
-                                        project_to_update.version_history[section][str(current_version_num)] = current_resume_json[section]
-
-                        # Mark as modified for SQLAlchemy
-                        flag_modified(project_to_update, "version_history")
-                        flag_modified(project_to_update, "current_versions")
+                        for section_name in VersionService.VERSIONED_SECTIONS:
+                            if section_name in new_resume_json:
+                                try:
+                                    VersionService.create_version(
+                                        project_to_update,
+                                        section_name,
+                                        new_resume_json[section_name],
+                                        db_new
+                                    )
+                                except Exception as e:
+                                    logger.warning(f"Failed to create version for {section_name}: {e}")
 
                         # OLD SYSTEM: Also save to tailoring_history for backward compatibility
                         history_entry = {
@@ -790,7 +571,6 @@ async def edit_project_resume(
                         logger.info(f"Generating PDF immediately from edited JSON for project {project_id}")
 
                         # Step 1: Generate DOCX from edited JSON
-                        from services.docx_generation_service import generate_resume_from_json
                         docx_bytes = generate_resume_from_json(
                             resume_json=edited_json_for_pdf,
                             base_resume_docx=project.original_docx,
@@ -842,73 +622,20 @@ async def edit_project_resume(
                     ).first()
 
                     if project_to_update:
-                        # NEW VERSION SYSTEM: Save versions with permanent version numbers (same as tailoring)
-                        from datetime import datetime
-                        from sqlalchemy.orm.attributes import flag_modified
-
-                        # Initialize version_history and current_versions if they don't exist
-                        if project_to_update.version_history is None:
-                            project_to_update.version_history = {}
-
-                        if project_to_update.current_versions is None:
-                            project_to_update.current_versions = {}
-
-                        # Ensure all required section keys exist (even if version_history/current_versions were not None)
-                        # This prevents KeyError when accessing version_history[section]
-                        sections_to_track = ["professional_summary", "experience", "projects", "skills"]
-                        for section in sections_to_track:
-                            if section not in project_to_update.version_history:
-                                project_to_update.version_history[section] = {}
-                            if section not in project_to_update.current_versions:
-                                project_to_update.current_versions[section] = 0
-
-                        # Get current and new resume data
-                        current_resume_json = project_to_update.resume_json
+                        # Save versions using VersionService for changed sections
                         new_resume_json = final_result["edited_json"]
 
-                        # For each section, save current version and create new version ONLY if section changed
-
-                        for section in sections_to_track:
-                            # Log warning if LLM didn't return a required section
-                            if section not in new_resume_json:
-                                logger.warning(f"⚠ LLM did not return '{section}' in tailored JSON - skipping version tracking for this section")
-
-                            if section in current_resume_json and section in new_resume_json:
-                                # Check if section actually changed by comparing old and new data
-                                section_changed = current_resume_json[section] != new_resume_json[section]
-
-                                if section_changed:
-                                    # Section changed - create new version
-                                    logger.info(f"Section '{section}' changed during edit - creating new version")
-
-                                    # Get the current version number for this section
-                                    current_version_num = project_to_update.current_versions.get(section, 0)
-
-                                    # Only save if version doesn't already exist in history
-                                    if str(current_version_num) not in project_to_update.version_history[section]:
-                                        project_to_update.version_history[section][str(current_version_num)] = current_resume_json[section]
-
-                                    # Increment version number for new edited data
-                                    new_version_num = current_version_num + 1
-
-                                    # Save the NEW edited data to version_history
-                                    project_to_update.version_history[section][str(new_version_num)] = new_resume_json[section]
-
-                                    # Update current_versions to point to new version
-                                    project_to_update.current_versions[section] = new_version_num
-                                else:
-                                    # Section unchanged - keep same version number
-                                    logger.info(f"Section '{section}' unchanged during edit - keeping version {project_to_update.current_versions.get(section, 0)}")
-
-                                    current_version_num = project_to_update.current_versions.get(section, 0)
-
-                                    # Ensure current version exists in history
-                                    if str(current_version_num) not in project_to_update.version_history[section]:
-                                        project_to_update.version_history[section][str(current_version_num)] = current_resume_json[section]
-
-                        # Mark as modified for SQLAlchemy
-                        flag_modified(project_to_update, "version_history")
-                        flag_modified(project_to_update, "current_versions")
+                        for section_name in VersionService.VERSIONED_SECTIONS:
+                            if section_name in new_resume_json:
+                                try:
+                                    VersionService.create_version(
+                                        project_to_update,
+                                        section_name,
+                                        new_resume_json[section_name],
+                                        db_new
+                                    )
+                                except Exception as e:
+                                    logger.warning(f"Failed to create version for {section_name}: {e}")
 
                         # OLD SYSTEM: Also save to tailoring_history for backward compatibility
                         history_entry = {
@@ -1020,72 +747,11 @@ async def update_section_order(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """
-    Update section order for a project
-
-    The section order is stored inside resume_json and used when generating PDF/DOCX.
-    When user reorders sections in the UI, call this endpoint to save the new order.
-    """
-    # Get project
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
-
-    if not project.resume_json:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Project has no resume data"
-        )
-
-    # Validate section order contains valid sections (including custom sections)
-    valid_sections = {'personal_info', 'professional_summary', 'experience', 'projects', 'education', 'skills', 'certifications'}
-    provided_sections = set(order_update.section_order)
-
-    # Check that all provided sections are either valid standard sections OR custom sections
-    custom_sections = project.resume_json.get('custom_sections', [])
-    custom_section_ids = {section['id'] for section in custom_sections}
-
-    invalid = provided_sections - valid_sections - custom_section_ids
-    if invalid:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid sections: {invalid}"
-        )
-
-    # IMPORTANT: Ensure personal_info is always at the top
-    # Remove personal_info from the provided order (if present) and prepend it
-    section_order_without_personal = [s for s in order_update.section_order if s != 'personal_info']
-
-    # If personal_info exists in resume data, ensure it's always first
-    if 'personal_info' in project.resume_json and project.resume_json['personal_info']:
-        final_section_order = ['personal_info'] + section_order_without_personal
-    else:
-        # If no personal_info, just use the provided order
-        final_section_order = section_order_without_personal
-
-    # Update section_order in resume_json
-    project.resume_json['section_order'] = final_section_order
-
-    # IMPORTANT: Mark JSON column as modified for SQLAlchemy to detect the change
-    from sqlalchemy.orm.attributes import flag_modified
-    flag_modified(project, 'resume_json')
-
-    # Mark as updated
-    from sqlalchemy import func
-    project.updated_at = func.now()
-
-    db.commit()
-    db.refresh(project)
-
-    logger.info(f"Updated section order for project {project_id}: {order_update.section_order}")
-
+    """Update section order for a project"""
+    project_service = ProjectService(db)
+    project = await project_service.update_section_order(
+        project_id, current_user.id, order_update.section_order
+    )
     return project
 
 
@@ -1097,88 +763,11 @@ async def restore_version(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """
-    Restore a previous version for a specific section
-
-    This endpoint:
-    1. Retrieves the specified version from version_history
-    2. Updates resume_json with that version's data
-    3. Updates current_versions to point to the restored version
-
-    Args:
-        project_id: The project ID
-        section_name: The section to restore (professional_summary, experience, projects, skills)
-        version_number: The version number to restore
-
-    Returns:
-        Updated project with restored version
-    """
-    # Validate section_name
-    valid_sections = ["professional_summary", "experience", "projects", "skills"]
-    if section_name not in valid_sections:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid section name. Must be one of: {valid_sections}"
-        )
-
-    # Get project
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
-
-    if not project.version_history or not project.current_versions:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Project has no version history"
-        )
-
-    # Check if version exists
-    if section_name not in project.version_history:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"No version history for section: {section_name}"
-        )
-
-    version_str = str(version_number)
-    if version_str not in project.version_history[section_name]:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Version {version_number} not found for section {section_name}"
-        )
-
-    # Get the version data
-    version_data = project.version_history[section_name][version_str]
-
-    # Update resume_json with the restored version
-    if not project.resume_json:
-        project.resume_json = {}
-
-    project.resume_json[section_name] = version_data
-
-    # Update current_versions to point to the restored version
-    project.current_versions[section_name] = version_number
-
-    # Mark as modified for SQLAlchemy
-    from sqlalchemy.orm.attributes import flag_modified
-    flag_modified(project, 'resume_json')
-    flag_modified(project, 'current_versions')
-
-    # Mark as updated
-    from sqlalchemy import func
-    project.updated_at = func.now()
-
-    db.commit()
-    db.refresh(project)
-
-    logger.info(f"Restored version {version_number} for section {section_name} in project {project_id}")
-
+    """Restore a previous version for a specific section"""
+    project_service = ProjectService(db)
+    project = await project_service.restore_version(
+        project_id, current_user.id, section_name, version_number
+    )
     return project
 
 
@@ -1188,55 +777,9 @@ async def clear_version_history(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """
-    Clear all version history for a project, resetting it to a fresh state.
-    This is typically called before replacing the resume to avoid confusion.
-
-    This endpoint:
-    1. Clears version_history dict
-    2. Resets current_versions to all 0s
-    3. Clears tailoring_history
-    4. Returns the updated project
-    """
-    # Get project
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
-
-    # Clear version history
-    project.version_history = {}
-    project.current_versions = {
-        "professional_summary": 0,
-        "experience": 0,
-        "projects": 0,
-        "skills": 0
-    }
-
-    # Clear tailoring history
-    project.tailoring_history = []
-
-    # Mark as modified for SQLAlchemy
-    from sqlalchemy.orm.attributes import flag_modified
-    flag_modified(project, 'version_history')
-    flag_modified(project, 'current_versions')
-    flag_modified(project, 'tailoring_history')
-
-    # Mark as updated
-    from sqlalchemy import func
-    project.updated_at = func.now()
-
-    db.commit()
-    db.refresh(project)
-
-    logger.info(f"Cleared version history for project {project_id}")
-
+    """Clear all version history for a project"""
+    project_service = ProjectService(db)
+    project = await project_service.clear_version_history(project_id, current_user.id)
     return project
 
 
@@ -1246,21 +789,9 @@ async def get_cover_letter(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """
-    Get cover letter text for a project
-
-    Returns the generated cover letter if available, otherwise 404.
-    """
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    """Get cover letter text for a project"""
+    project_service = ProjectService(db)
+    project = await project_service.get_project(project_id, current_user.id)
 
     if not project.cover_letter_text:
         raise HTTPException(
@@ -1282,17 +813,9 @@ async def download_cover_letter_docx(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """Download cover letter as DOCX with proper formatting and hyperlinks"""
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    """Download cover letter as DOCX"""
+    project_service = ProjectService(db)
+    project = await project_service.get_project(project_id, current_user.id)
 
     if not project.cover_letter_text:
         raise HTTPException(
@@ -1301,13 +824,10 @@ async def download_cover_letter_docx(
         )
 
     try:
-        from services.docx_generation_service import generate_cover_letter_docx
-
-        # Generate DOCX with hyperlinks (pass resume_json for LinkedIn URL)
-        docx_bytes = generate_cover_letter_docx(project.cover_letter_text, project.resume_json)
+        # Generate DOCX using PDFService
+        docx_bytes = await PDFService.generate_cover_letter_docx_async(project)
 
         # Save to temp file
-        import tempfile
         with tempfile.NamedTemporaryFile(delete=False, suffix='.docx') as tmp:
             tmp.write(docx_bytes)
             tmp_path = tmp.name
@@ -1338,17 +858,9 @@ async def download_cover_letter_pdf(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """Download cover letter as PDF with proper formatting and hyperlinks"""
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    """Download cover letter as PDF"""
+    project_service = ProjectService(db)
+    project = await project_service.get_project(project_id, current_user.id)
 
     if not project.cover_letter_text:
         raise HTTPException(
@@ -1357,24 +869,14 @@ async def download_cover_letter_pdf(
         )
 
     try:
-        from services.docx_generation_service import generate_cover_letter_docx
-        from services.docx_to_pdf_service import convert_docx_to_pdf
-
-        # Generate DOCX with hyperlinks first (pass resume_json for LinkedIn URL)
-        docx_bytes = generate_cover_letter_docx(project.cover_letter_text, project.resume_json)
-
-        # Convert to PDF (returns tuple: file_bytes, media_type)
-        file_bytes, media_type = convert_docx_to_pdf(docx_bytes)
-
-        # Determine file extension based on media type
-        is_pdf = media_type == "application/pdf"
-        file_ext = "pdf" if is_pdf else "docx"
+        # Generate PDF using PDFService
+        pdf_bytes = await PDFService.generate_cover_letter_pdf_async(project)
 
         # Return the file directly
-        filename = f"{project.project_name.replace(' ', '_')}_cover_letter.{file_ext}"
+        filename = f"{project.project_name.replace(' ', '_')}_cover_letter.pdf"
         return Response(
-            content=file_bytes,
-            media_type=media_type,
+            content=pdf_bytes,
+            media_type="application/pdf",
             headers={
                 "Content-Disposition": f'attachment; filename="{filename}"',
             }
@@ -1394,21 +896,9 @@ async def get_email_body(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """
-    Get recruiter email for a project
-
-    Returns the generated email subject and body if available, otherwise 404.
-    """
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    """Get recruiter email for a project"""
+    project_service = ProjectService(db)
+    project = await project_service.get_project(project_id, current_user.id)
 
     if not project.email_body_text:
         raise HTTPException(
@@ -1460,75 +950,13 @@ async def get_email_body(
 @router.post("/{project_id}/compile", status_code=status.HTTP_200_OK)
 async def compile_resume(
     project_id: int,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """
-    Compile resume to PDF with smart caching and WebSocket progress updates
-
-    - First compile: ~5 seconds (non-blocking, real-time progress via WebSocket)
-    - Subsequent compiles with no changes: Instant (cache hit)
-    - Compiles after edits: ~2-5 seconds (non-blocking)
-
-    WebSocket sends real-time updates:
-    - "Building DOCX..."
-    - "Converting to PDF..."
-    - "Finalizing..."
-    - "Complete"
-    """
-    # Get project
-    project = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == current_user.id
-    ).first()
-
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    # Calculate hash of current resume JSON
-    current_hash = calculate_resume_hash(project.resume_json)
-
-    # Check if cached PDF is still valid
-    if is_cache_valid(project, current_hash):
-        logger.info(f"✓ Cache hit for project {project_id} - serving cached PDF instantly")
-        return {
-            "message": "PDF compiled successfully (cached)",
-            "status": "ready",
-            "cached": True,
-            "generated_at": project.cached_pdf_generated_at.isoformat() if project.cached_pdf_generated_at else None
-        }
-
-    # Cache miss - start background generation
-    logger.info(f"Cache miss for project {project_id} - starting background generation")
-
-    # Mark as generating
-    project.pdf_generating = True
-    project.pdf_generation_progress = "Starting..."
-    project.pdf_generation_started_at = datetime.utcnow()
-    db.commit()
-
-    # Capture user_id before background task
-    user_id = current_user.id
-
-    # Start background task with WebSocket updates
-    async def run_generation():
-        from config.database import SessionLocal
-        db_session = SessionLocal()
-        try:
-            await generate_pdf_background(project_id, user_id, db_session)
-        finally:
-            db_session.close()
-
-    background_tasks.add_task(run_generation)
-
-    return {
-        "message": "PDF compilation started",
-        "status": "generating",
-        "cached": False,
-        "progress": "Starting...",
-        "started_at": project.pdf_generation_started_at.isoformat()
-    }
+    """Manually trigger PDF compilation for a project"""
+    project_service = ProjectService(db)
+    result = await project_service.compile_resume(project_id, current_user.id)
+    return result
 
 
 @router.get("/{project_id}/pdf-status", status_code=status.HTTP_200_OK)
@@ -1537,38 +965,137 @@ async def get_pdf_generation_status(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db)
 ):
-    """
-    Check PDF generation status (for polling)
+    """Check PDF generation status"""
+    project_service = ProjectService(db)
+    status_dict = await project_service.get_pdf_status(project_id, current_user.id)
+    return status_dict
 
-    Frontend polls this every 500ms during generation
 
-    Returns:
-        - status: "generating", "ready", or "not_started"
-        - progress: Current progress message
+# ============================================================================
+# DIRECT TAILORING ENDPOINT - SIMPLE VERSION
+# ============================================================================
+
+class TailorDirectRequest(BaseModel):
+    visual_proposal: str  # Contains all changes!
+    resume_json: Dict[str, Any]  # What to apply changes to
+
+class TailorDirectResponse(BaseModel):
+    success: bool
+    tailored_json: Dict[str, Any]
+    message: str
+
+@router.post("/{project_id}/tailor-direct", response_model=TailorDirectResponse)
+async def tailor_resume_direct(
+    project_id: int,
+    request: TailorDirectRequest,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db)
+):
     """
+    SIMPLE tailoring endpoint - no streaming!
+
+    Flow:
+    1. Receive proposal + resume JSON
+    2. Call LLM to apply changes
+    3. Return enhanced JSON IMMEDIATELY
+    4. Update database in background
+
+    Returns enhanced JSON instantly, user sees changes right away!
+    """
+    import time
+    start_time = time.time()
+
+    # Validate project exists and belongs to user
     project = db.query(Project).filter(
         Project.id == project_id,
         Project.user_id == current_user.id
     ).first()
 
     if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found"
+        )
 
-    if project.pdf_generating:
-        return {
-            "status": "generating",
-            "progress": project.pdf_generation_progress,
-            "started_at": project.pdf_generation_started_at.isoformat() if project.pdf_generation_started_at else None
-        }
+    try:
+        from langchain_openai import ChatOpenAI
+        from langchain.prompts import ChatPromptTemplate
 
-    # Check if we have cached PDF
-    if project.cached_pdf:
-        return {
-            "status": "ready",
-            "generated_at": project.cached_pdf_generated_at.isoformat() if project.cached_pdf_generated_at else None
-        }
+        logger.info(f"[TailorDirect] ⏱️ START - Project {project_id}")
 
-    return {"status": "not_started"}
+        # Create LLM instance
+        llm = ChatOpenAI(
+            model="gpt-4-turbo",
+            temperature=0.7,
+            openai_api_key=settings.OPENAI_API_KEY,
+            streaming=False
+        )
+
+        # Simple, clear prompt
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", """You are a precise resume enhancement system.
+
+Your ONLY job:
+1. Read the proposed changes from the visual proposal
+2. Apply EVERY change to the resume JSON exactly as described
+3. Return the enhanced resume in the EXACT SAME JSON structure
+
+RULES:
+- Make ONLY the changes listed in the proposal
+- Do NOT add anything not mentioned in the proposal
+- Do NOT skip any proposed changes
+- Maintain exact JSON structure (all fields, all sections)
+- Return ONLY valid JSON, no markdown, no explanations"""),
+            ("user", """PROPOSED CHANGES TO APPLY:
+{visual_proposal}
+
+CURRENT RESUME JSON:
+{resume_json}
+
+Apply ALL the proposed changes above and return the enhanced resume JSON:""")
+        ])
+
+        # Call LLM (the slow part)
+        logger.info(f"[TailorDirect] 🤖 Calling GPT-4-turbo...")
+        chain = prompt | llm
+        result = await chain.ainvoke({
+            "visual_proposal": request.visual_proposal,
+            "resume_json": json.dumps(request.resume_json, indent=2)
+        })
+
+        elapsed = time.time() - start_time
+        logger.info(f"[TailorDirect] ⚠️ GPT-4-turbo call took {elapsed:.2f}s")
+
+        # Parse result
+        content = result.content.strip()
+        if content.startswith("```json"):
+            content = content.split("```json")[1].split("```")[0].strip()
+        elif content.startswith("```"):
+            content = content.split("```")[1].split("```")[0].strip()
+
+        enhanced_json = json.loads(content)
+
+        # Update DB immediately (fast! ~0.1s)
+        project.resume_json = enhanced_json
+        project.updated_at = datetime.now(timezone.utc)
+        db.commit()
+
+        total_time = time.time() - start_time
+        logger.info(f"[TailorDirect] ✅ Complete in {total_time:.2f}s - DB updated, OnlyOffice will reload")
+
+        # Return result
+        return TailorDirectResponse(
+            success=True,
+            tailored_json=enhanced_json,
+            message="Resume tailored successfully"
+        )
+
+    except Exception as e:
+        logger.error(f"[TailorDirect] ❌ Tailoring failed: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to tailor resume: {str(e)}"
+        )
 
 
 # ============================================================================

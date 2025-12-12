@@ -27,6 +27,8 @@ import { useTailorResume } from '../hooks/useTailorResume.jsx';
 import { useResumeUpload } from '../hooks/useResumeUpload.jsx';
 import ActionSidebar from '../components/project-editor/ActionSidebar';
 import DocumentViewer from '../components/project-editor/DocumentViewer';
+// PHASE 3: OnlyOffice Integration (NEW - can be disabled)
+import OnlyOfficeEditor from '../components/project-editor/OnlyOfficeEditor';
 import ExtractedDataPanel from '../components/project-editor/ExtractedDataPanel';
 import TailoringOverlay from '../components/project-editor/TailoringOverlay';
 import JobDescriptionDrawer from '../components/project-editor/JobDescriptionDrawer';
@@ -142,6 +144,11 @@ const ProjectEditor = () => {
   const isTablet = useMediaQuery(theme.breakpoints.between('md', 'lg')); // 900px - 1200px
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false); // Right drawer for extracted data
   const [mobileLeftDrawerOpen, setMobileLeftDrawerOpen] = useState(false); // Left drawer for actions
+
+  // PHASE 3: OnlyOffice Integration (NEW - feature flag)
+  const [useOnlyOffice, setUseOnlyOffice] = useState(
+    import.meta.env.VITE_USE_ONLYOFFICE === 'true'
+  );
 
   // Set PDF zoom to 60% on mobile for better fit
   useEffect(() => {
@@ -1479,31 +1486,62 @@ const ProjectEditor = () => {
 
       {/* Main Content Area - 90% width on desktop, full width on mobile */}
       <Box sx={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', flex: 1, overflow: 'hidden', bgcolor: '#f5f7fa', position: 'relative' }}>
-        {/* Document Viewer */}
-        <DocumentViewer
-          isMobile={isMobile}
-          documentTab={documentTab}
-          onDocumentTabChange={setDocumentTab}
-          onLeftMenuClick={() => setMobileLeftDrawerOpen(true)}
-          onRightMenuClick={() => setMobileDrawerOpen(true)}
-          pdfZoom={pdfZoom}
-          onZoomIn={handleZoomIn}
-          onZoomOut={handleZoomOut}
-          pendingChanges={pendingChanges}
-          compiling={compiling}
-          onCompile={handleCompile}
-          pdfLoading={pdfLoading}
-          reorderingPdf={reorderingPdf}
-          pdfUrl={pdfUrl}
-          onLoadPdfPreview={loadPdfPreview}
-          iframeRef={iframeRef}
-          coverLetter={coverLetter}
-          email={email}
-          project={project}
-          tailoring={tailoring}
-          generatingCoverLetter={generatingCoverLetter}
-          generatingEmail={generatingEmail}
-        />
+
+        {/* PHASE 3: Conditional Rendering - OnlyOffice OR PDF Viewer */}
+        {useOnlyOffice ? (
+          /* NEW: OnlyOffice Inline DOCX Editor */
+          <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            {/* Development Toggle (remove in production) */}
+            {process.env.NODE_ENV === 'development' && (
+              <Box sx={{ p: 1, bgcolor: '#fff3cd', borderBottom: '1px solid #ffc107' }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => setUseOnlyOffice(false)}
+                  sx={{ fontSize: '0.75rem' }}
+                >
+                  Switch to PDF Viewer
+                </Button>
+                <Typography variant="caption" sx={{ ml: 2, color: '#856404' }}>
+                  OnlyOffice Inline Editor Active (PHASE 3)
+                </Typography>
+              </Box>
+            )}
+            <OnlyOfficeEditor
+              projectId={projectId}
+              onDocumentChange={(event) => {
+                console.log('[ProjectEditor] OnlyOffice document changed:', event);
+                // TODO: Handle document changes (reload JSON, etc.)
+              }}
+            />
+          </Box>
+        ) : (
+          /* OLD: Keep original PDF viewer (unchanged, works as before) */
+          <DocumentViewer
+            isMobile={isMobile}
+            documentTab={documentTab}
+            onDocumentTabChange={setDocumentTab}
+            onLeftMenuClick={() => setMobileLeftDrawerOpen(true)}
+            onRightMenuClick={() => setMobileDrawerOpen(true)}
+            pdfZoom={pdfZoom}
+            onZoomIn={handleZoomIn}
+            onZoomOut={handleZoomOut}
+            pendingChanges={pendingChanges}
+            compiling={compiling}
+            onCompile={handleCompile}
+            pdfLoading={pdfLoading}
+            reorderingPdf={reorderingPdf}
+            pdfUrl={pdfUrl}
+            onLoadPdfPreview={loadPdfPreview}
+            iframeRef={iframeRef}
+            coverLetter={coverLetter}
+            email={email}
+            project={project}
+            tailoring={tailoring}
+            generatingCoverLetter={generatingCoverLetter}
+            generatingEmail={generatingEmail}
+          />
+        )}
 
         {/* Extracted Data Panel - Desktop Sidebar & Mobile Drawer */}
         <ExtractedDataPanel

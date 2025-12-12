@@ -508,6 +508,27 @@ const Dashboard = () => {
                 </CardContent>
                 {!selectionMode && (
                   <CardActions sx={{ justifyContent: 'flex-end', px: 2, pb: 2 }}>
+                    {/* PHASE 3: OnlyOffice Tailor Button (NEW) */}
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/projects/${project.id}/tailor`);
+                      }}
+                      sx={{
+                        mr: 1,
+                        textTransform: 'none',
+                        borderColor: colorPalette.primary.brightGreen,
+                        color: colorPalette.primary.brightGreen,
+                        '&:hover': {
+                          borderColor: colorPalette.primary.darkGreen,
+                          bgcolor: colorPalette.secondary.lightGreen,
+                        }
+                      }}
+                    >
+                      Tailor
+                    </Button>
                     <IconButton
                       size="small"
                       onClick={(e) => {

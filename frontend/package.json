@@ -22,6 +22,7 @@
     "@nivo/core": "^0.99.0",
     "@nivo/line": "^0.99.0",
     "@nivo/pie": "^0.99.0",
+    "@onlyoffice/document-editor-react": "^2.1.1",
     "@react-oauth/google": "^0.12.2",
     "@stripe/stripe-js": "^8.5.1",
     "axios": "^1.7.7",

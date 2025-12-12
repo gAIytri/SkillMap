@@ -15,7 +15,7 @@ from middleware.auth_middleware import get_current_user, get_current_verified_us
 from models.user import User
 from models.base_resume import BaseResume
 from services.resume_extractor import extract_resume
-from services.docx_generation_service import generate_resume_from_json, get_default_section_order
+from services.docx import generate_resume_from_json, get_default_section_order
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +89,6 @@ async def upload_and_convert_resume(
                 await asyncio.sleep(0)
 
                 try:
-                    from services.docx_generation_service import generate_resume_from_json
-
                     # If original file is DOCX, use it as base; otherwise create from scratch
                     base_docx = file_content if filename.lower().endswith(('.docx', '.doc')) else None
 

@@ -27,6 +27,9 @@ import UploadResume from './pages/UploadResume';
 import ProjectEditor from './pages/ProjectEditor';
 import Profile from './pages/Profile';
 
+// PHASE 3: OnlyOffice Testing Page (NEW - separate from ProjectEditor)
+import ProjectTailor from './pages/ProjectTailor';
+
 // Admin Pages
 import AdminLogin from './pages/AdminLogin';
 import AdminDashboard from './pages/AdminDashboard';
@@ -171,6 +174,15 @@ function App() {
                               element={
                                 <ProtectedRoute>
                                   <ProjectEditor />
+                                </ProtectedRoute>
+                              }
+                            />
+                            {/* PHASE 3: OnlyOffice Tailor Mode (NEW - separate testing page) */}
+                            <Route
+                              path="/projects/:projectId/tailor"
+                              element={
+                                <ProtectedRoute>
+                                  <ProjectTailor />
                                 </ProtectedRoute>
                               }
                             />

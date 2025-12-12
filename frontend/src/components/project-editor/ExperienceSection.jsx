@@ -479,7 +479,7 @@ const ExperienceSection = ({
       </Box>
 
       {/* Content Area - Full Width */}
-      <Paper elevation={0} sx={{ p: isMobile ? 2 : 3, bgcolor: colorPalette.primary.darkGreen, color: '#fff', position: 'relative' }}>
+      <Paper elevation={0} sx={{ p: isMobile ? 1 : 2, bgcolor: colorPalette.primary.darkGreen, color: '#fff', position: 'relative' }}>
             {isEditing && viewingVersion === currentVersion ? (
               // EDITING MODE
               <>

@@ -1,0 +1,13 @@
+{
+  "name": "skillmap",
+  "version": "1.0.0",
+  "description": "AI-Powered Resume Tailoring Platform",
+  "scripts": {
+    "demo:check": "node check-demo-ready.js",
+    "demo:record": "node demo-video.js",
+    "demo:setup": "npm install -D @playwright/test && npx playwright install chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0"
+  }
+}
