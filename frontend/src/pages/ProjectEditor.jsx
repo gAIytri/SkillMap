@@ -27,8 +27,8 @@ import { useTailorResume } from '../hooks/useTailorResume.jsx';
 import { useResumeUpload } from '../hooks/useResumeUpload.jsx';
 import ActionSidebar from '../components/project-editor/ActionSidebar';
 import DocumentViewer from '../components/project-editor/DocumentViewer';
-// PHASE 3: OnlyOffice Integration (NEW - can be disabled)
-import OnlyOfficeEditor from '../components/project-editor/OnlyOfficeEditor';
+// PHASE 3: Lexical Editor (Replaced OnlyOffice)
+import LexicalEditor from '../components/project-editor/LexicalEditor';
 import ExtractedDataPanel from '../components/project-editor/ExtractedDataPanel';
 import TailoringOverlay from '../components/project-editor/TailoringOverlay';
 import JobDescriptionDrawer from '../components/project-editor/JobDescriptionDrawer';
@@ -1507,12 +1507,8 @@ const ProjectEditor = () => {
                 </Typography>
               </Box>
             )}
-            <OnlyOfficeEditor
+            <LexicalEditor
               projectId={projectId}
-              onDocumentChange={(event) => {
-                console.log('[ProjectEditor] OnlyOffice document changed:', event);
-                // TODO: Handle document changes (reload JSON, etc.)
-              }}
             />
           </Box>
         ) : (

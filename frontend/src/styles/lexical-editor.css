@@ -1,0 +1,112 @@
+/* Lexical Editor Styles */
+/* FONT POLICY: Calibri ONLY - Font size variable (11pt-18pt) */
+
+.editor-container {
+  background: #fff;
+  border-radius: 4px;
+  max-width: 800px;
+  margin: 0 auto;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.editor-inner {
+  background: #fff;
+  position: relative;
+}
+
+.editor-input {
+  min-height: 600px;
+  resize: none;
+  position: relative;
+  tab-size: 1;
+  outline: 0;
+  padding: 40px;
+  caret-color: rgb(5, 5, 5);
+  line-height: 1.6;
+
+  /* FORCE CALIBRI FONT - No other font families allowed */
+  font-family: 'Calibri', 'Calibri Light', Arial, sans-serif !important;
+
+  /* Default font size - user can change via toolbar */
+  font-size: 11pt;
+}
+
+/* Force Calibri on all child elements */
+.editor-input * {
+  font-family: inherit !important;
+}
+
+.editor-placeholder {
+  color: #999;
+  overflow: hidden;
+  position: absolute;
+  text-overflow: ellipsis;
+  top: 40px;
+  left: 40px;
+  font-size: 15px;
+  user-select: none;
+  display: inline-block;
+  pointer-events: none;
+  font-family: 'Calibri', 'Calibri Light', Arial, sans-serif;
+}
+
+/* Headings - Calibri enforced, sizes can vary */
+.editor-heading-h1 {
+  font-size: 24px;
+  font-weight: 700;
+  margin: 24px 0 12px 0;
+  color: #000;
+  font-family: inherit !important;
+}
+
+.editor-heading-h2 {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 20px 0 10px 0;
+  color: #000;
+  font-family: inherit !important;
+}
+
+.editor-heading-h3 {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 16px 0 8px 0;
+  color: #000;
+  font-family: inherit !important;
+}
+
+/* Paragraph */
+.editor-paragraph {
+  margin: 8px 0;
+  position: relative;
+  font-family: inherit !important;
+}
+
+/* Text formatting */
+.editor-text-bold {
+  font-weight: bold;
+  font-family: inherit !important;
+}
+
+.editor-text-italic {
+  font-style: italic;
+  font-family: inherit !important;
+}
+
+.editor-text-underline {
+  text-decoration: underline;
+  font-family: inherit !important;
+}
+
+/* Lists */
+.editor-list-ul,
+.editor-list-ol {
+  padding: 0;
+  margin: 8px 0 8px 20px;
+  font-family: inherit !important;
+}
+
+.editor-listitem {
+  margin: 4px 0;
+  font-family: inherit !important;
+}

@@ -27,7 +27,7 @@ import {
 } from '@mui/material';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import toast from 'react-hot-toast';
-import OnlyOfficeEditor from '../components/project-editor/OnlyOfficeEditor';
+import LexicalEditor from '../components/project-editor/LexicalEditor';
 import TailorSidebar from '../components/project-editor/TailorSidebar';
 import ChatPanel from '../components/project-editor/ChatPanel'; // PHASE 4
 import projectService from '../services/projectService';
@@ -219,11 +219,10 @@ const ProjectTailor = () => {
           transition: 'width 0.3s ease-in-out'
         }}
       >
-        <OnlyOfficeEditor
+        <LexicalEditor
           key={`${editorKey}-${documentType}`}  // Force remount when key or documentType changes
           projectId={projectId}
           documentType={documentType}
-          onDocumentChange={handleDocumentChange}
         />
       </Box>
 

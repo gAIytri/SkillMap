@@ -67,15 +67,6 @@ const projectService = {
     return response.data;
   },
 
-  // PHASE 3: OnlyOffice Integration (NEW - can be disabled)
-  // Get OnlyOffice editor configuration
-  getOnlyOfficeConfig: async (projectId, documentType = 'resume') => {
-    const response = await api.get(`/api/onlyoffice/config/${projectId}`, {
-      params: { document_type: documentType }
-    });
-    return response.data;
-  },
-
   // Direct tailoring with structured proposal (SIMPLE - no streaming!)
   tailorDirect: async (projectId, proposal) => {
     const response = await api.post(`/api/projects/${projectId}/tailor-direct`, {
