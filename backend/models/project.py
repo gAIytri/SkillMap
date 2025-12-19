@@ -58,6 +58,7 @@ class Project(Base):
     # Relationships
     user = relationship("User", back_populates="projects")
     base_resume = relationship("BaseResume", back_populates="projects")
+    chat_messages = relationship("ChatMessage", back_populates="project", cascade="all, delete-orphan")
 
     def __repr__(self):
         return f"<Project(id={self.id}, name={self.project_name}, user_id={self.user_id})>"

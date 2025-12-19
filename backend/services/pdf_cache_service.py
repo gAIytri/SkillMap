@@ -17,7 +17,7 @@ from typing import Optional, Dict, Any
 from sqlalchemy.orm import Session
 
 from models.project import Project
-from services.docx_generation_service import generate_resume_from_json
+from services.docx import generate_resume_from_json
 from services.docx_to_pdf_service import convert_docx_to_pdf
 
 logger = logging.getLogger(__name__)

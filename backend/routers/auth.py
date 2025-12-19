@@ -8,6 +8,7 @@ from schemas.user import UserCreate, UserLogin, Token, GoogleAuthRequest
 from services.auth_service import AuthService
 from services import email_service
 from models.user import User
+from repositories.factory import RepositoryFactory
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 
@@ -99,8 +100,9 @@ async def logout():
 @router.post("/verify-email", response_model=Token)
 async def verify_email(request: VerifyEmailRequest, db: Session = Depends(get_db)):
     """Verify email with 6-digit code and return login token"""
-    # Find user by email
-    user = db.query(User).filter(User.email == request.email).first()
+    # Find user by email using repository
+    user_repo = RepositoryFactory.get_user_repository(db)
+    user = await user_repo.get_by_email(request.email)
 
     if not user:
         raise HTTPException(
@@ -127,13 +129,13 @@ async def verify_email(request: VerifyEmailRequest, db: Session = Depends(get_db
             detail="Verification code has expired. Please request a new one."
         )
 
-    # Mark email as verified and clear tokens
-    user.email_verified = True
-    user.verification_token = None
-    user.verification_token_expires = None
-    user.verification_link_token = None
-    db.commit()
-    db.refresh(user)
+    # Mark email as verified and clear tokens using repository
+    user = await user_repo.update(user.id, {
+        "email_verified": True,
+        "verification_token": None,
+        "verification_token_expires": None,
+        "verification_link_token": None
+    })
 
     # Send welcome email
     email_service.send_welcome_email(user.email, user.full_name)
@@ -145,8 +147,9 @@ async def verify_email(request: VerifyEmailRequest, db: Session = Depends(get_db
 @router.get("/verify-email/{token}", response_model=Token)
 async def verify_email_magic_link(token: str, db: Session = Depends(get_db)):
     """Verify email with magic link token and return login token"""
-    # Find user by verification link token
-    user = db.query(User).filter(User.verification_link_token == token).first()
+    # Find user by verification link token using repository
+    user_repo = RepositoryFactory.get_user_repository(db)
+    user = await user_repo.get_by_verification_link_token(token)
 
     if not user:
         raise HTTPException(
@@ -166,13 +169,13 @@ async def verify_email_magic_link(token: str, db: Session = Depends(get_db)):
             detail="Verification link has expired. Please request a new one."
         )
 
-    # Mark email as verified and clear tokens
-    user.email_verified = True
-    user.verification_token = None
-    user.verification_token_expires = None
-    user.verification_link_token = None
-    db.commit()
-    db.refresh(user)
+    # Mark email as verified and clear tokens using repository
+    user = await user_repo.update(user.id, {
+        "email_verified": True,
+        "verification_token": None,
+        "verification_token_expires": None,
+        "verification_link_token": None
+    })
 
     # Send welcome email
     email_service.send_welcome_email(user.email, user.full_name)
@@ -184,8 +187,9 @@ async def verify_email_magic_link(token: str, db: Session = Depends(get_db)):
 @router.post("/resend-verification")
 async def resend_verification(request: ResendVerificationRequest, db: Session = Depends(get_db)):
     """Resend verification email"""
-    # Find user by email
-    user = db.query(User).filter(User.email == request.email).first()
+    # Find user by email using repository
+    user_repo = RepositoryFactory.get_user_repository(db)
+    user = await user_repo.get_by_email(request.email)
 
     if not user:
         raise HTTPException(
@@ -202,11 +206,12 @@ async def resend_verification(request: ResendVerificationRequest, db: Session = 
     verification_link_token = email_service.generate_verification_link_token()
     verification_expiry = email_service.get_verification_expiry()
 
-    # Update user with new tokens
-    user.verification_token = verification_code
-    user.verification_token_expires = verification_expiry
-    user.verification_link_token = verification_link_token
-    db.commit()
+    # Update user with new tokens using repository
+    user = await user_repo.update(user.id, {
+        "verification_token": verification_code,
+        "verification_token_expires": verification_expiry,
+        "verification_link_token": verification_link_token
+    })
 
     # Send verification email
     success = email_service.send_verification_email(
@@ -228,8 +233,9 @@ async def resend_verification(request: ResendVerificationRequest, db: Session = 
 @router.post("/forgot-password")
 async def forgot_password(request: ForgotPasswordRequest, db: Session = Depends(get_db)):
     """Send password reset code to user's email"""
-    # Find user by email
-    user = db.query(User).filter(User.email == request.email).first()
+    # Find user by email using repository
+    user_repo = RepositoryFactory.get_user_repository(db)
+    user = await user_repo.get_by_email(request.email)
 
     if not user:
         # Don't reveal if user exists for security
@@ -239,10 +245,11 @@ async def forgot_password(request: ForgotPasswordRequest, db: Session = Depends(
     reset_code = email_service.generate_verification_code()
     reset_expiry = email_service.get_verification_expiry()
 
-    # Update user with reset token
-    user.verification_token = reset_code
-    user.verification_token_expires = reset_expiry
-    db.commit()
+    # Update user with reset token using repository
+    user = await user_repo.update(user.id, {
+        "verification_token": reset_code,
+        "verification_token_expires": reset_expiry
+    })
 
     # Send password reset email
     success = email_service.send_password_reset_email(
@@ -263,8 +270,9 @@ async def forgot_password(request: ForgotPasswordRequest, db: Session = Depends(
 @router.post("/verify-reset-code")
 async def verify_reset_code(request: VerifyResetCodeRequest, db: Session = Depends(get_db)):
     """Verify password reset code"""
-    # Find user by email
-    user = db.query(User).filter(User.email == request.email).first()
+    # Find user by email using repository
+    user_repo = RepositoryFactory.get_user_repository(db)
+    user = await user_repo.get_by_email(request.email)
 
     if not user:
         raise HTTPException(
@@ -292,8 +300,9 @@ async def verify_reset_code(request: VerifyResetCodeRequest, db: Session = Depen
 @router.post("/reset-password")
 async def reset_password(request: ResetPasswordRequest, db: Session = Depends(get_db)):
     """Reset password with verified code"""
-    # Find user by email
-    user = db.query(User).filter(User.email == request.email).first()
+    # Find user by email using repository
+    user_repo = RepositoryFactory.get_user_repository(db)
+    user = await user_repo.get_by_email(request.email)
 
     if not user:
         raise HTTPException(
@@ -322,15 +331,13 @@ async def reset_password(request: ResetPasswordRequest, db: Session = Depends(ge
             detail="Password must be at least 8 characters long"
         )
 
-    # Hash and update password
+    # Hash and update password using repository
     from utils.security import hash_password
-    user.password_hash = hash_password(request.new_password)
-
-    # Clear reset token
-    user.verification_token = None
-    user.verification_token_expires = None
-
-    db.commit()
+    user = await user_repo.update(user.id, {
+        "password_hash": hash_password(request.new_password),
+        "verification_token": None,
+        "verification_token_expires": None
+    })
 
     return {"message": "Password reset successfully"}
 
@@ -338,7 +345,9 @@ async def reset_password(request: ResetPasswordRequest, db: Session = Depends(ge
 @router.get("/check-verification-status/{email}")
 async def check_verification_status(email: str, db: Session = Depends(get_db)):
     """Check if user's email has been verified (for cross-device polling)"""
-    user = db.query(User).filter(User.email == email).first()
+    # Find user by email using repository
+    user_repo = RepositoryFactory.get_user_repository(db)
+    user = await user_repo.get_by_email(email)
 
     if not user:
         raise HTTPException(

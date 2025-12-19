@@ -8,7 +8,10 @@ import os
 
 from config.database import init_db
 from config.settings import settings
-from routers import auth, users, resumes, projects, credits, admin
+from routers import auth, users, resumes, projects, credits, admin, document_editor
+
+# PHASE 4: Conversational Chatbot (NEW - safe to disable)
+from routers import chat
 
 
 @asynccontextmanager
@@ -48,6 +51,10 @@ app.include_router(resumes.router)
 app.include_router(projects.router)
 app.include_router(credits.router)
 app.include_router(admin.router)
+app.include_router(document_editor.router)
+
+# PHASE 4: Conversational Chatbot (NEW - can be disabled by commenting out)
+app.include_router(chat.router)
 
 
 @app.get("/")

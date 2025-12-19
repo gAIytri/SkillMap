@@ -66,6 +66,19 @@ const projectService = {
     const response = await api.get(`/api/projects/${projectId}/email`);
     return response.data;
   },
+
+  // Direct tailoring with structured proposal (SIMPLE - no streaming!)
+  tailorDirect: async (projectId, proposal) => {
+    const response = await api.post(`/api/projects/${projectId}/tailor-direct`, {
+      visual_proposal: proposal.visual_proposal,
+      resume_json: proposal.resume_json
+    });
+
+    // Log only the enhanced JSON for inspection
+    console.log('[projectService] ✅ Enhanced JSON:', response.data.tailored_json);
+
+    return response.data;
+  },
 };
 
 export default projectService;

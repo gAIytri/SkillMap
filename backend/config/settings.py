@@ -8,6 +8,7 @@ class Settings(BaseSettings):
 
     # Database (SQLite for development, PostgreSQL for production)
     DATABASE_URL: str = "sqlite:///./skillmap.db"
+    DATABASE_TYPE: Optional[str] = None  # Auto-detected from DATABASE_URL if not set
 
     # Security (SECRET_KEY is REQUIRED - no default for security)
     SECRET_KEY: str  # Must be set via environment variable
@@ -20,7 +21,8 @@ class Settings(BaseSettings):
     GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/auth/google/callback"
 
     # CORS (comma-separated string)
-    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
+    # PHASE 3: Added http://localhost:8080 for OnlyOffice
+    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000,http://localhost:8080"
 
     # Frontend URL (for email magic links)
     FRONTEND_URL: str = "http://localhost:5173"
@@ -51,6 +53,13 @@ class Settings(BaseSettings):
     LANGCHAIN_API_KEY: Optional[str] = None
     LANGCHAIN_PROJECT: Optional[str] = None
 
+    # PHASE 3: OnlyOffice Integration (NEW - can be disabled with feature flag)
+    ONLYOFFICE_SERVER_URL: str = "http://localhost:8080"
+    USE_ONLYOFFICE: bool = False  # Feature flag - default OFF for safety
+    # IMPORTANT: Use host.docker.internal for OnlyOffice to reach host from Docker
+    # In production, use actual domain (e.g., https://api.yourdomain.com)
+    BACKEND_URL: str = "http://host.docker.internal:8000"  # For OnlyOffice callbacks
+
     # Credits System Configuration
     # These values control credit allocation, costs, and limits
     DEFAULT_USER_CREDITS: float = 100.0  # Initial credits for new users
@@ -74,6 +83,30 @@ class Settings(BaseSettings):
         500: 3500,  # 500 credits = $35.00
     }
 
+    def __init__(self, **kwargs):
+        """Initialize settings and auto-detect database type."""
+        super().__init__(**kwargs)
+
+        # Auto-detect database type from DATABASE_URL if not explicitly set
+        if not self.DATABASE_TYPE:
+            if self.DATABASE_URL.startswith("postgresql"):
+                self.DATABASE_TYPE = "postgresql"
+            elif self.DATABASE_URL.startswith("sqlite"):
+                self.DATABASE_TYPE = "sqlite"
+            else:
+                # Default to sqlite for unknown types
+                self.DATABASE_TYPE = "sqlite"
+
+    @property
+    def is_sqlite(self) -> bool:
+        """Check if using SQLite database."""
+        return self.DATABASE_TYPE == "sqlite"
+
+    @property
+    def is_postgresql(self) -> bool:
+        """Check if using PostgreSQL database."""
+        return self.DATABASE_TYPE == "postgresql"
+
     class Config:
         env_file = ".env"
         case_sensitive = True
@@ -87,6 +120,10 @@ import sys
 def validate_settings():
     """Validate that critical settings are configured"""
     errors = []
+
+    # Display database configuration
+    print(f"✅ Database Type: {settings.DATABASE_TYPE.upper()}", file=sys.stderr)
+    print(f"   DATABASE_URL: {settings.DATABASE_URL[:50]}...", file=sys.stderr)
 
     # Check SECRET_KEY is not default/weak
     if not settings.SECRET_KEY or len(settings.SECRET_KEY) < 32:
